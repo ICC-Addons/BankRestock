@@ -1,5 +1,5 @@
 ## Interface: 16001
-## Title: BankRestock
+## Title: Bank Restock
 ## Notes: Tops up your consumables from the bank when you open it.
 ## Author: TheRhadamanthos
 ## Version: 0.1.0

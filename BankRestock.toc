@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: BankRestock
+## Notes: Tops up your consumables from the bank when you open it.
+## Author: TheRhadamanthos
+## Version: 0.1.0
+## SavedVariables: BankRestockDB, ICCAddonsDB
+
+Theme.lua
+BankRestock.lua

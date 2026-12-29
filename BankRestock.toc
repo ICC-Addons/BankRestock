@@ -2,7 +2,7 @@
 ## Title: Bank Restock
 ## Notes: Tops up your consumables from the bank when you open it.
 ## Author: TheRhadamanthos
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariables: BankRestockDB, ICCAddonsDB
 
 Theme.lua

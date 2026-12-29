@@ -2,6 +2,8 @@
 -- You list the consumables you want to carry and the least you want of each.
 -- When you open the bank, anything you're short on is taken out to top your
 -- bags up to that number. Each character has its own list.
+-- An item can also have an "alert below" number: when the bank holds fewer than
+-- that after restocking, a popup reminds you to buy more.
 --
 -- Items move one stack at a time: the server has to confirm a move before the
 -- next one starts, so counts are always read fresh from the bags.
@@ -15,6 +17,7 @@ local C = T.C
 local DEFAULTS = {
     auto = true,   -- restock when the bank opens
     chat = true,   -- say what was taken
+    alert = true,  -- popup when the bank runs low on something
 }
 
 local START_DELAY = 0.5   -- let the bank's contents arrive first
@@ -22,8 +25,9 @@ local TICK = 0.1
 local MOVE_TIMEOUT = 3    -- seconds to wait for one move before trying again
 local MAX_TRIES = 3       -- failed moves before an item is given up on
 
-local db, list            -- list: this character's items, { { id = , min = }, ... }
+local db, list            -- list: this character's items, { { id = , min = , low = (or nil) }, ... }
 local bankOpen = false
+local visit = 0           -- counts bank openings, so a late timer can't act on the wrong one
 local RefreshWindow       -- set with the window
 
 local function Print(msg)
@@ -131,6 +135,59 @@ local function FindSpace(id)
 end
 
 ---------------------------------------------------------------------------
+-- Low bank stock alert
+---------------------------------------------------------------------------
+local popup
+
+local function ShowPopup(lines)
+    if not popup then
+        popup = T.MakeWindow("BankRestockAlert", 340, 140, "Time to buy more", ICON)
+        popup.sub:SetText("Your bank is running low")
+        T.MakeMovable(popup, function(self)
+            local point, _, rel, x, y = self:GetPoint()
+            db.alertPos = { point, rel, x, y }
+        end)
+        local p = db.alertPos
+        if p then
+            popup:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+        else
+            popup:SetPoint("TOP", 0, -140)
+        end
+        popup.text = T.FS(popup, 12)
+        popup.text:SetPoint("TOPLEFT", 16, -78)
+        popup.text:SetWidth(308)
+        popup.text:SetJustifyH("LEFT")
+        popup.text:SetSpacing(5)
+    end
+    popup.text:SetText(table.concat(lines, "\n"))
+    popup:SetHeight(94 + popup.text:GetStringHeight())
+    popup:Show()
+    PlaySound(SOUNDKIT.TELL_MESSAGE)
+end
+
+-- Compares the bank with each item's "alert below" number. Waits a moment
+-- first, so items that were just taken out are counted.
+local function CheckStock()
+    if not db.alert then return end
+    local this = visit
+    C_Timer.After(START_DELAY, function()
+        if not bankOpen or visit ~= this then return end
+        local lines = {}
+        for _, e in ipairs(list) do
+            local n = e.low and CountIn(BANK, e.id)
+            if n and n < e.low then
+                lines[#lines + 1] = ItemLink(e.id) .. "  " .. T.BAD .. n .. " left|r " .. T.DIM .. "(alert below " .. e.low .. ")|r"
+            end
+        end
+        if #lines > 0 then
+            ShowPopup(lines)
+        elseif popup then
+            popup:Hide()
+        end
+    end)
+end
+
+---------------------------------------------------------------------------
 -- Restocking
 ---------------------------------------------------------------------------
 local run   -- the restock in progress, or nil
@@ -162,6 +219,7 @@ local function Finish(stopped)
     run = nil
     r.stopped = stopped
     Report(r)
+    if bankOpen then CheckStock() end
     if RefreshWindow then RefreshWindow() end
 end
 
@@ -230,6 +288,7 @@ local function Step()
     Finish(false)
 end
 
+-- Returns true if a restock was started
 local function Restock(manual)
     if run then return end
     if not bankOpen then
@@ -256,6 +315,7 @@ local function Restock(manual)
         if run == this then C_Timer.After(TICK, Tick) end
     end
     Tick()
+    return true
 end
 
 ---------------------------------------------------------------------------
@@ -311,7 +371,7 @@ end
 -- Window
 ---------------------------------------------------------------------------
 local ROW_H = 34
-local WIDTH = 440
+local WIDTH = 500
 local window
 
 local function MakeNumberInput(parent, width)
@@ -324,7 +384,7 @@ local function MakeNumberInput(parent, width)
 end
 
 local function BuildWindow()
-    local w = T.MakeWindow("BankRestockWindow", WIDTH, 470, "Bank Restock", ICON)
+    local w = T.MakeWindow("BankRestockWindow", WIDTH, 492, "Bank Restock", ICON)
     window = w
     w:SetPoint("CENTER")
     T.MakeMovable(w)
@@ -354,11 +414,16 @@ local function BuildWindow()
     chat:SetPoint("TOPLEFT", 270, -78)
     chat.onClick = function(_, on) db.chat = on end
 
+    local alert = T.MakeCheck(w, "Alert me when the bank runs low")
+    alert:SetPoint("TOPLEFT", 16, -101)
+    alert.onClick = function(_, on) db.alert = on end
+    T.Tip(alert, "Alert me when the bank runs low", "Set a number under \"Alert below\" for each item you want to be told about.")
+
     -- Add row
     local itemBox
     itemBox, itemEdit = T.MakeInput(w, 26)
-    itemBox:SetPoint("TOPLEFT", 16, -106)
-    itemBox:SetWidth(270)
+    itemBox:SetPoint("TOPLEFT", 16, -128)
+    itemBox:SetWidth(330)
     local hint = T.FS(itemBox, 11, C.dim)
     hint:SetPoint("LEFT", 9, 0)
     hint:SetText("Drag an item here, or type a name or ID")
@@ -397,19 +462,20 @@ local function BuildWindow()
     -- Column titles
     local function Head(text, x)
         local fs = T.FS(w, 10, C.dim)
-        fs:SetPoint("TOP", w, "TOPLEFT", x, -144)
+        fs:SetPoint("TOP", w, "TOPLEFT", x, -166)
         fs:SetText(text)
     end
     local itemHead = T.FS(w, 10, C.dim)
-    itemHead:SetPoint("TOPLEFT", 24, -144)
+    itemHead:SetPoint("TOPLEFT", 24, -166)
     itemHead:SetText("Item")
     Head("Bags", 264)
     Head("Bank", 308)
     Head("Minimum", 358)
+    Head("Alert below", 420)
 
     -- List
     local panel = T.Panel(w)
-    panel:SetPoint("TOPLEFT", 16, -160)
+    panel:SetPoint("TOPLEFT", 16, -182)
     panel:SetPoint("BOTTOMRIGHT", -16, 48)
     local sf, content = T.MakeScroll(panel, WIDTH - 50)
     sf:SetPoint("TOPLEFT", 4, -4)
@@ -445,25 +511,32 @@ local function BuildWindow()
         r.bank = T.FS(r, 12, C.dim)
         r.bank:SetPoint("CENTER", r, "LEFT", 288, 0)
 
-        local box, e = MakeNumberInput(r, 48)
-        box:SetPoint("CENTER", r, "LEFT", 338, 0)
-        r.min = e
-        e:HookScript("OnEditFocusGained", function(self)
-            self.editing = r.entry
-            self:HighlightText()
-        end)
-        e:HookScript("OnEditFocusLost", function(self)
-            local entry, v = self.editing, tonumber(self:GetText())
-            self.editing = nil
-            self:HighlightText(0, 0)
-            if entry and v and v >= 1 then entry.min = v end
-            RefreshWindow()
-        end)
-        e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-        e:SetScript("OnEscapePressed", function(self)
-            self.editing = nil   -- keep the old number
-            self:ClearFocus()
-        end)
+        -- A number box; save(entry, value) gets nil when it was left empty
+        local function NumberField(x, save)
+            local box, e = MakeNumberInput(r, 48)
+            box:SetPoint("CENTER", r, "LEFT", x, 0)
+            e:HookScript("OnEditFocusGained", function(self)
+                self.editing = r.entry
+                self:HighlightText()
+            end)
+            e:HookScript("OnEditFocusLost", function(self)
+                local entry = self.editing
+                self.editing = nil
+                self:HighlightText(0, 0)
+                if entry then save(entry, tonumber(self:GetText())) end
+                RefreshWindow()
+            end)
+            e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+            e:SetScript("OnEscapePressed", function(self)
+                self.editing = nil   -- keep the old number
+                self:ClearFocus()
+            end)
+            return e
+        end
+        r.min = NumberField(338, function(entry, v) if v then entry.min = v end end)
+        T.Tip(r.min, "Minimum", "The least you want in your bags. 0 only watches the bank.")
+        r.low = NumberField(400, function(entry, v) entry.low = v and v > 0 and v or nil end)
+        T.Tip(r.low, "Alert below", "Alerts you when the bank has fewer than this after restocking. Leave it empty for no alert.")
 
         local x = T.TextButton(r, "x", 12)
         x:SetSize(20, 20)
@@ -471,7 +544,10 @@ local function BuildWindow()
         T.Tip(x, "Remove from the list")
         x:SetScript("OnClick", function()
             local entry = r.entry
-            for _, other in ipairs(rows) do other.min:ClearFocus() end
+            for _, other in ipairs(rows) do
+                other.min:ClearFocus()
+                other.low:ClearFocus()
+            end
             local _, at = FindEntry(entry.id)
             if at then table.remove(list, at) end
             RefreshWindow()
@@ -494,6 +570,7 @@ local function BuildWindow()
         w.sub:SetText("Keeps " .. UnitName("player") .. "'s bags stocked from the bank")
         auto:SetChecked(db.auto)
         chat:SetChecked(db.chat)
+        alert:SetChecked(db.alert)
         now:SetEnabled(bankOpen)
         empty:SetShown(#list == 0)
         for i, entry in ipairs(list) do
@@ -509,7 +586,10 @@ local function BuildWindow()
             local c = have >= entry.min and C.good or C.bad
             r.bags:SetTextColor(c[1], c[2], c[3])
             r.bank:SetText(inBank)
+            c = entry.low and (inBank < entry.low and C.bad or C.good) or C.dim
+            r.bank:SetTextColor(c[1], c[2], c[3])
             if not r.min:HasFocus() then r.min:SetText(entry.min) end
+            if not r.low:HasFocus() then r.low:SetText(entry.low or "") end
             r:Show()
         end
         for i = #list + 1, #rows do rows[i]:Hide() end
@@ -537,7 +617,6 @@ if ChatEdit_InsertLink then hooksecurefunc("ChatEdit_InsertLink", LinkClicked) e
 ---------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------
-local visit = 0   -- counts bank openings, so a late timer can't act on the wrong one
 local frame = CreateFrame("Frame")
 for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "BAG_UPDATE_DELAYED", "GET_ITEM_INFO_RECEIVED" }) do
     frame:RegisterEvent(e)
@@ -562,7 +641,9 @@ frame:SetScript("OnEvent", function(self, event, name)
         local this = visit
         local skip = IsShiftKeyDown()
         C_Timer.After(START_DELAY, function()
-            if bankOpen and visit == this and db.auto and not skip then Restock(false) end
+            if not bankOpen or visit ~= this then return end
+            -- A restock checks the bank's stock itself when it's done
+            if not (db.auto and not skip and Restock(false)) and not run then CheckStock() end
         end)
         if RefreshWindow then RefreshWindow() end
     elseif event == "BANKFRAME_CLOSED" then
